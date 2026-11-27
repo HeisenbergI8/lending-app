@@ -89,7 +89,7 @@ export async function proofForPayment(userId: string, paymentId: string): Promis
  * One round trip per file, in parallel. A payment carries a handful of files,
  * not a gallery, so this is two or three requests rather than a queue.
  */
-async function signFiles(
+export async function signFiles(
   files: { id: string; mimeType: string; sizeBytes: number; storagePath: string }[],
 ): Promise<ProofFileView[]> {
   const configured = storageConfigured()
