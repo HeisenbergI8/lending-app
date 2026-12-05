@@ -4,13 +4,18 @@ import { type Centavos, centavos } from './centavos.ts'
  * HOW FAR AN ADVANCE MARKER HAS BEEN PAID BACK. A marker moves no money (see
  * AdvanceMarker in schema.prisma); this only reads the loans it names.
  *
+ * WHAT A LOAN COUNTS FOR: what it still has to bring back to the pot, capital
+ * plus the pot's interest still to collect (the Admin's call, 2026-12-05; it
+ * was interest only before). That is `stillToComeBack`, and it is the most one
+ * loan can count for on a marker.
+ *
  * One rule per loan on the marker:
- *   back = interest collected on the loan since the marker was made,
+ *   back = what the loan has brought back since the marker was made,
  *          never below zero and never above the amount that counts.
  *
- * "Collected" is the pot's share of the loan's interest minus what is still to
- * collect (LenderFunding.earnings - toCollect). A repaid loan has nothing left
- * to collect, so it counts as fully back without a case of its own.
+ * "Brought back" is the pot's interest collected so far (earnings - toCollect)
+ * plus the capital once the loan is repaid. Weekly payments carry interest only;
+ * capital comes back in one piece when the loan is settled.
  *
  * A loan that is no longer there (deleted) is left out of the marker entirely:
  * it can neither pay the advance back nor hold the marker open forever.
@@ -20,8 +25,24 @@ import { type Centavos, centavos } from './centavos.ts'
 
 export type MarkerPart = { loanId: string; amount: Centavos; collectedAtMark: Centavos }
 
-/** What the page already knows about a loan: the pot's share of its interest, and what of it is still to come. */
-export type LoanInterest = { earnings: Centavos; toCollect: Centavos }
+/** What the page already knows about one of the pot's loans. */
+export type LoanReturn = {
+  principal: Centavos
+  earnings: Centavos
+  toCollect: Centavos
+  /** Settled: the capital is back in the pot. */
+  repaid: boolean
+}
+
+/** What a running loan still has to bring back: the most it can count for on a marker. */
+export function stillToComeBack(loan: LoanReturn): Centavos {
+  return centavos(loan.repaid ? 0 : loan.principal + loan.toCollect)
+}
+
+/** What a loan has brought back to the pot so far. Stored on a marker as collectedAtMark. */
+export function broughtBack(loan: LoanReturn): Centavos {
+  return centavos(loan.earnings - loan.toCollect + (loan.repaid ? loan.principal : 0))
+}
 
 export type PartProgress = MarkerPart & { back: Centavos }
 
@@ -41,14 +62,13 @@ export type MarkerProgress = {
 export function markerProgress(
   target: Centavos,
   parts: MarkerPart[],
-  loans: ReadonlyMap<string, LoanInterest>,
+  loans: ReadonlyMap<string, LoanReturn>,
 ): MarkerProgress {
   const live: PartProgress[] = []
   for (const part of parts) {
     const loan = loans.get(part.loanId)
     if (!loan) continue
-    const collected = loan.earnings - loan.toCollect
-    const back = Math.min(Math.max(collected - part.collectedAtMark, 0), part.amount)
+    const back = Math.min(Math.max(broughtBack(loan) - part.collectedAtMark, 0), part.amount)
     live.push({ ...part, back: centavos(back) })
   }
 

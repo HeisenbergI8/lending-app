@@ -678,6 +678,7 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
               borrowerName: funding.borrowerName,
               photo: photos.get(funding.borrowerId) ?? null,
               when: `Due ${formatListDate(funding.dueOn)} · ${describeTerm(funding.termDays)}`,
+              principal: funding.principal,
               toCollect: funding.toCollect,
               lockedBy: markerByLoan.get(funding.loanId)?.marker.name ?? null,
             }))}

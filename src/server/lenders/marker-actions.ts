@@ -2,7 +2,8 @@
 
 import { revalidatePath } from 'next/cache'
 
-import { formatPesos, parsePesos } from '../../lib/money/centavos.ts'
+import { centavos, formatPesos, parsePesos } from '../../lib/money/centavos.ts'
+import { broughtBack, stillToComeBack } from '../../lib/money/advance-markers.ts'
 import { isMarkerHex } from '../../lib/marker-colors.ts'
 import { requireUser } from '../auth/guard.ts'
 import { db } from '../db.ts'
@@ -34,9 +35,11 @@ export async function createAdvanceMarker(_prev: FormState, form: FormData): Pro
   if (!name) return failed('Give the marker a name.')
   if (name.length > NAME_MAX) return failed(`Keep the name under ${NAME_MAX} characters.`)
 
-  const target = amount(form, 'target')
-  if (!target.ok) return failed(`Advance: ${target.error}`)
-  if (target.value > AMOUNT_MAX) return failed('That advance is too large to record.')
+  // The advance may be left empty: it is then the loans' total, worked out
+  // below from the amounts that passed every check (decisions.md, 16).
+  const targetTyped = text(form, 'target')
+  const target = targetTyped ? amount(form, 'target') : null
+  if (target && !target.ok) return failed(`Advance: ${target.error}`)
 
   const colorHex = text(form, 'color').toLowerCase()
   if (!isMarkerHex(colorHex)) return failed('Pick a colour for the marker.')
@@ -56,15 +59,21 @@ export async function createAdvanceMarker(_prev: FormState, form: FormData): Pro
     if (!row) return failed('One of the loans is no longer running. Close the form and pick again.')
     const other = taken.get(loanId)
     if (other) return failed(`${row.borrowerName}'s loan is already on ${other.marker.name}.`)
-    if (row.toCollect <= 0) return failed(`${row.borrowerName}'s loan has no Admin interest left to collect.`)
+    // Capital plus the Admin interest still to collect (decisions.md, 5-6).
+    const loan = { principal: row.principal, earnings: row.earnings, toCollect: row.toCollect, repaid: false }
+    const most = stillToComeBack(loan)
+    if (most <= 0) return failed(`${row.borrowerName}'s loan has nothing left to bring back.`)
 
     const typed = parsePesos(text(form, `amount-${loanId}`))
     if (!typed.ok || typed.value <= 0) return failed(`Enter how much of ${row.borrowerName}'s loan counts.`)
-    if (typed.value > row.toCollect) {
-      return failed(`${row.borrowerName}'s loan has only ${formatPesos(row.toCollect)} of Admin interest left.`)
+    if (typed.value > most) {
+      return failed(`${row.borrowerName}'s loan has only ${formatPesos(most)} left to bring back to the Admin pot.`)
     }
-    parts.push({ loanId, amountCentavos: typed.value, collectedAtMarkCentavos: row.earnings - row.toCollect })
+    parts.push({ loanId, amountCentavos: typed.value, collectedAtMarkCentavos: broughtBack(loan) })
   }
+
+  const targetCentavos = target?.ok ? target.value : centavos(parts.reduce((total, part) => total + part.amountCentavos, 0))
+  if (targetCentavos > AMOUNT_MAX) return failed('That advance is too large to record.')
 
   await db.advanceMarker.create({
     data: {
@@ -73,7 +82,7 @@ export async function createAdvanceMarker(_prev: FormState, form: FormData): Pro
       name,
       colorHex,
       note: note || null,
-      targetCentavos: target.value,
+      targetCentavos,
       loans: { create: parts },
     },
   })
