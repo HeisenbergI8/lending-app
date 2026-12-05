@@ -21,6 +21,8 @@ import { getLender } from './queries.ts'
 
 const NAME_MAX = 60
 const NOTE_MAX = 200
+/** The amount columns are Postgres INTEGER: centavos above this cannot be stored. */
+const AMOUNT_MAX = 2_147_483_647
 
 export async function createAdvanceMarker(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser()
@@ -34,6 +36,7 @@ export async function createAdvanceMarker(_prev: FormState, form: FormData): Pro
 
   const target = amount(form, 'target')
   if (!target.ok) return failed(`Advance: ${target.error}`)
+  if (target.value > AMOUNT_MAX) return failed('That advance is too large to record.')
 
   const colorHex = text(form, 'color').toLowerCase()
   if (!isMarkerHex(colorHex)) return failed('Pick a colour for the marker.')

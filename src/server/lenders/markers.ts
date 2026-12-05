@@ -45,7 +45,9 @@ export async function advanceMarkers(
   const interest = interestByLoan(lender)
   const names = new Map([...lender.fundings, ...lender.settled].map((row) => [row.loanId, row.borrowerName]))
 
-  return rows.map((row) => {
+  // A marker whose loans have all been deleted has nothing left to show or to
+  // pay it back, so it is left out rather than shown as an empty card forever.
+  return rows.flatMap((row) => {
     const progress = markerProgress(
       centavos(row.targetCentavos),
       row.loans.map((part) => ({
@@ -55,7 +57,8 @@ export async function advanceMarkers(
       })),
       interest,
     )
-    return {
+    if (progress.parts.length === 0) return []
+    return [{
       id: row.id,
       name: row.name,
       colorHex: row.colorHex,
@@ -69,7 +72,7 @@ export async function advanceMarkers(
         amount: part.amount,
         back: part.back,
       })),
-    }
+    }]
   })
 }
 
