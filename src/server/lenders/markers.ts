@@ -1,12 +1,12 @@
 import { type Centavos, centavos } from '../../lib/money/centavos.ts'
-import { type LoanInterest, type MarkerProgress, markerProgress } from '../../lib/money/advance-markers.ts'
+import { type LoanReturn, type MarkerProgress, markerProgress } from '../../lib/money/advance-markers.ts'
 import { db } from '../db.ts'
 import { type LenderDetail } from './queries.ts'
 
 /**
  * Advance markers on one pot, with how far each has been paid back.
  *
- * Read on the Admin pot only (decisions.md, 3). The loans' interest comes from
+ * Read on the Admin pot only (decisions.md, 3). The loans' figures come from
  * the LenderDetail the page already holds, so a marker's progress is drawn on
  * exactly the figures the "Out with" rows show, and never on a second query
  * that could disagree with them.
@@ -24,9 +24,12 @@ export type AdvanceMarkerView = {
   loans: { loanId: string; borrowerName: string; amount: Centavos; back: Centavos }[]
 }
 
-export function interestByLoan(lender: Pick<LenderDetail, 'fundings' | 'settled'>): Map<string, LoanInterest> {
+export function returnsByLoan(lender: Pick<LenderDetail, 'fundings' | 'settled'>): Map<string, LoanReturn> {
   return new Map(
-    [...lender.fundings, ...lender.settled].map((row) => [row.loanId, { earnings: row.earnings, toCollect: row.toCollect }]),
+    [...lender.fundings, ...lender.settled].map((row) => [
+      row.loanId,
+      { principal: row.principal, earnings: row.earnings, toCollect: row.toCollect, repaid: row.state === 'paid' },
+    ]),
   )
 }
 
@@ -42,7 +45,7 @@ export async function advanceMarkers(
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   })
 
-  const interest = interestByLoan(lender)
+  const returns = returnsByLoan(lender)
   const names = new Map([...lender.fundings, ...lender.settled].map((row) => [row.loanId, row.borrowerName]))
 
   // A marker whose loans have all been deleted has nothing left to show or to
@@ -55,7 +58,7 @@ export async function advanceMarkers(
         amount: centavos(part.amountCentavos),
         collectedAtMark: centavos(part.collectedAtMarkCentavos),
       })),
-      interest,
+      returns,
     )
     if (progress.parts.length === 0) return []
     return [{

@@ -22,7 +22,9 @@ export type MarkCandidate = {
   photo: string | null
   /** "Due Dec 20 · 10 weeks", already worded by the page. */
   when: string
-  /** The Admin interest still to collect: the most this loan can count for. */
+  /** The capital still out on this loan. */
+  principal: Centavos
+  /** The Admin interest still to collect. With principal, the most this loan can count for. */
   toCollect: Centavos
   /** The open marker this loan is already on, if any. It cannot be ticked. */
   lockedBy: string | null
@@ -64,10 +66,16 @@ export function MarkLoans({
   const [amounts, setAmounts] = useState<Record<string, string>>({})
 
   const chosen = useMemo(() => candidates.filter((row) => picked.includes(row.loanId)), [candidates, picked])
-  const amountOf = (row: MarkCandidate) => amounts[row.loanId] ?? typed(row.toCollect)
-  const cover = chosen.reduce((total, row) => total + Math.min(parsed(amountOf(row)), row.toCollect), 0)
-  const advance = parsed(target)
+  // Capital plus interest still to come back: the most a loan can count for (decisions.md, 5-6).
+  const most = (row: MarkCandidate) => centavos(row.principal + row.toCollect)
+  const amountOf = (row: MarkCandidate) => amounts[row.loanId] ?? typed(most(row))
+  const counted = (row: MarkCandidate) => Math.min(parsed(amountOf(row)), most(row))
+  const cover = chosen.reduce((total, row) => total + counted(row), 0)
+  const capitalPart = chosen.reduce((total, row) => total + Math.min(counted(row), row.principal), 0)
+  // An empty advance is the loans' total, the same rule the server applies (decisions.md, 16).
+  const advance = parsed(target) || cover
   const gap = advance - cover
+  const maxAll = () => setAmounts(Object.fromEntries(chosen.map((row) => [row.loanId, typed(most(row))])))
   const custom = !MARKER_SAMPLES.some((sample) => sample.hex === color)
   const tones = markerTones(color)
 
@@ -115,8 +123,8 @@ export function MarkLoans({
                   {locked ? <div className="text-muted-foreground mt-0.5 text-xs">Already on {row.lockedBy}</div> : null}
                 </div>
                 <div className="shrink-0 text-right">
-                  <div className="money-column text-sm font-semibold">{formatPesos(row.toCollect)}</div>
-                  <div className="text-muted-foreground text-xs">interest left</div>
+                  <div className="money-column text-sm font-semibold">{formatPesos(most(row))}</div>
+                  <div className="text-muted-foreground text-xs">to come back</div>
                 </div>
               </label>
             </li>
@@ -175,7 +183,20 @@ export function MarkLoans({
               required
             />
           </div>
-          <PesoField id="marker-target" name="target" label="Advance the Admin took" value={target} onChange={setTarget} />
+          <div className="space-y-2">
+            <Label htmlFor="marker-target">Advance the Admin took</Label>
+            <PesoInput
+              id="marker-target"
+              name="target"
+              value={target}
+              onChange={setTarget}
+              placeholder={typed(centavos(cover))}
+              required={false}
+            />
+            <p className="text-muted-foreground text-xs">
+              {target.trim() ? 'Typed by the Admin.' : "Empty, so it uses the loans' total."}
+            </p>
+          </div>
         </div>
 
         <fieldset className="space-y-2">
@@ -234,29 +255,49 @@ export function MarkLoans({
         </div>
 
         <div className="space-y-2">
-          <div className="text-sm font-medium">How much of each loan counts</div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-sm font-medium">How much of each loan counts</div>
+            <Button type="button" variant="outline" size="sm" className="text-brand" onClick={maxAll}>
+              Max all
+            </Button>
+          </div>
           <ul className="divide-border divide-y">
             {chosen.map((row) => {
               const value = amountOf(row)
-              const over = parsed(value) > row.toCollect
+              const over = parsed(value) > most(row)
+              const atMax = parsed(value) === most(row)
               return (
                 <li key={row.loanId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
                   <div className="min-w-0 flex-[1_1_10rem]">
                     <label htmlFor={`amount-${row.loanId}`} className="block text-sm font-medium">
                       {row.borrowerName}
                     </label>
-                    <span className="text-muted-foreground text-xs">Up to {formatPesos(row.toCollect)} of Admin interest left</span>
+                    <span className="text-muted-foreground text-xs">
+                      Up to {formatPesos(most(row))}: {formatPesos(row.principal)} capital + {formatPesos(row.toCollect)} interest
+                    </span>
                   </div>
-                  <PesoInput
-                    id={`amount-${row.loanId}`}
-                    name={`amount-${row.loanId}`}
-                    value={value}
-                    onChange={(next) => setAmounts((now) => ({ ...now, [row.loanId]: next }))}
-                    className="w-36"
-                  />
+                  <div className="flex gap-1.5">
+                    <PesoInput
+                      id={`amount-${row.loanId}`}
+                      name={`amount-${row.loanId}`}
+                      value={value}
+                      onChange={(next) => setAmounts((now) => ({ ...now, [row.loanId]: next }))}
+                      className="w-36"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="text-brand"
+                      disabled={atMax}
+                      aria-label={`Fill the full amount for ${row.borrowerName}`}
+                      onClick={() => setAmounts((now) => ({ ...now, [row.loanId]: typed(most(row)) }))}
+                    >
+                      Max
+                    </Button>
+                  </div>
                   {over ? (
                     <p className="text-status-critical basis-full text-xs">
-                      More than this loan pays the Admin. Lower it to {formatPesos(row.toCollect)} or less.
+                      More than this loan brings back to the Admin pot. Lower it to {formatPesos(most(row))} or less.
                     </p>
                   ) : null}
                 </li>
@@ -265,18 +306,25 @@ export function MarkLoans({
           </ul>
         </div>
 
-        <dl className="bg-muted/60 space-y-1 rounded-xl px-3.5 py-3 text-sm">
+        <dl className="bg-muted/60 space-y-1.5 rounded-xl px-3.5 py-3 text-sm">
+          <div className="flex items-baseline justify-between gap-3">
+            <dt className="text-muted-foreground">
+              Total from {chosen.length === 1 ? '1 loan' : `${chosen.length} loans`}
+            </dt>
+            <dd className="money-column text-xl font-semibold">{formatPesos(centavos(cover))}</dd>
+          </div>
+          <div className="text-muted-foreground flex justify-between gap-3 text-xs">
+            <span>Capital {formatPesos(centavos(capitalPart))}</span>
+            <span>Interest {formatPesos(centavos(cover - capitalPart))}</span>
+          </div>
+          <div className="bg-border my-1 h-px" />
           <div className="flex justify-between gap-3">
             <dt className="text-muted-foreground">Advance</dt>
-            <dd className="money-column">{formatPesos(advance)}</dd>
-          </div>
-          <div className="flex justify-between gap-3">
-            <dt className="text-muted-foreground">Loans cover</dt>
-            <dd className="money-column">{formatPesos(centavos(cover))}</dd>
+            <dd className="money-column">{formatPesos(centavos(advance))}</dd>
           </div>
           <div className={cn('flex justify-between gap-3 font-semibold', gap > 0 ? 'text-status-critical' : 'text-status-good')}>
-            <dt>{gap > 0 ? 'Not covered yet' : 'Fully covered'}</dt>
-            <dd className="money-column">{formatPesos(centavos(Math.max(gap, 0)))}</dd>
+            <dt>{gap > 0 ? 'Not covered yet' : gap < 0 ? 'Loans bring back more than the advance' : 'Exactly covered'}</dt>
+            <dd className="money-column">{formatPesos(centavos(Math.abs(gap)))}</dd>
           </div>
         </dl>
       </FormDialog>
@@ -297,7 +345,7 @@ export function MarkerLine({ hex, name, amount }: { hex: string; name: string; a
       <span className="font-semibold" style={{ color: tones.ink }}>
         {name}
       </span>
-      <span className="text-muted-foreground whitespace-nowrap">· {formatPesos(amount)} of its interest</span>
+      <span className="text-muted-foreground whitespace-nowrap">· {formatPesos(amount)} counts</span>
     </span>
   )
 }
@@ -308,12 +356,16 @@ function PesoInput({
   value,
   onChange,
   className,
+  placeholder = '0.00',
+  required = true,
 }: {
   id: string
   name: string
   value: string
   onChange: (value: string) => void
   className?: string
+  placeholder?: string
+  required?: boolean
 }) {
   return (
     <div className={cn('relative', className)}>
@@ -326,33 +378,12 @@ function PesoInput({
         type="text"
         inputMode="decimal"
         autoComplete="off"
-        placeholder="0.00"
+        placeholder={placeholder}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className="money-column pl-7 text-right"
-        required
+        required={required}
       />
-    </div>
-  )
-}
-
-function PesoField({
-  id,
-  name,
-  label,
-  value,
-  onChange,
-}: {
-  id: string
-  name: string
-  label: string
-  value: string
-  onChange: (value: string) => void
-}) {
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={id}>{label}</Label>
-      <PesoInput id={id} name={name} value={value} onChange={onChange} />
     </div>
   )
 }
