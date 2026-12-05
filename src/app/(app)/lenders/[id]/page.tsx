@@ -1,7 +1,7 @@
 import { Suspense, type ReactNode } from 'react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
-import { ArrowDownLeft, ArrowLeft, ArrowUpRight, CalendarRange, ChevronDown, ChevronRight, HandCoins, History, Scissors, Wallet } from 'lucide-react'
+import { ArrowDownLeft, ArrowLeft, ArrowUpRight, CalendarRange, ChevronDown, ChevronRight, HandCoins, History, Scissors, Tag, Wallet } from 'lucide-react'
 
 import { LoanStatusBadge } from '@/components/loan-status.tsx'
 import { Avatar } from '@/components/avatar.tsx'
@@ -31,6 +31,8 @@ import {
 import { requireUser } from '@/server/auth/guard.ts'
 import { type LenderDetail, getLender, projectedFloating } from '@/server/lenders/queries.ts'
 import { borrowerPhotoUrls } from '@/server/storage/borrower-photos.ts'
+import { advanceMarkers, openMarkerByLoan } from '@/server/lenders/markers.ts'
+import { markerTones } from '@/lib/marker-colors.ts'
 
 import { LenderSettings } from './lender-settings.tsx'
 import { EditTransaction, TransactionForm } from './transaction-form.tsx'
@@ -38,6 +40,8 @@ import { ChangeCapitalForm } from './capital-history.tsx'
 import { HoldNoteRow } from './hold-note.tsx'
 import { WhereTheMoneyIs } from './where-the-money-is.tsx'
 import { LenderProjection } from './lender-projection.tsx'
+import { AdvanceMarkerCards } from './advance-markers.tsx'
+import { MarkLoans, MarkerLine } from './mark-loans.tsx'
 
 /** First value only. A query string can carry a key twice; a date box cannot. */
 const one = (value: string | string[] | undefined): string =>
@@ -379,8 +383,18 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
      `show` already belongs to the money history filter. */
   const part = one(query.part) || null
   const isLate = (row: { state: string }) => row.state === 'overdue'
-  const shownFundings =
+  /* ADVANCE MARKERS (Admin pot only; decisions in
+     .claude/plans/feature-advance-markers-plan/decisions.md). `mark=1` turns
+     "Out with" into the tick-the-loans list; `marker` narrows it to one open
+     marker's loans, the same way `part` narrows it to late or on-time ones. */
+  const markers = await advanceMarkers(user.id, lender)
+  const markerByLoan = openMarkerByLoan(markers)
+  const markMode = lender.isSelf && one(query.mark) === '1' && lender.fundings.length > 0
+  const focusedRaw = one(query.marker) || null
+  const focused = markers.some((marker) => marker.id === focusedRaw && !marker.progress.closed) ? focusedRaw : null
+  const byPart =
     part === 'late' ? lender.fundings.filter(isLate) : part === 'loan' ? lender.fundings.filter((row) => !isLate(row)) : lender.fundings
+  const shownFundings = focused ? byPart.filter((row) => markerByLoan.get(row.loanId)?.marker.id === focused) : byPart
   const overdueCapital = centavos(lender.fundings.filter(isLate).reduce((total, row) => total + row.principal, 0))
   /* WHAT THE "Out with" ROWS ON SCREEN STILL HAVE TO HAND OVER: `toCollect`
      over every row the filter keeps (not just the ten on this page). Each row's
@@ -400,6 +414,17 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
     if (key) next.set('part', key)
     const search = next.toString()
     return `/lenders/${lender.id}${search ? `?${search}` : ''}#${anchor}`
+  }
+  /** This page with one key of the "Out with" list set (or cleared), back on page 1. */
+  const outHref = (key: 'mark' | 'marker', value: string | null) => {
+    const next = new URLSearchParams()
+    for (const [name, raw] of Object.entries(query)) {
+      const first = one(raw)
+      if (first && name !== 'mark' && name !== 'marker' && name !== 'out') next.set(name, first)
+    }
+    if (value) next.set(key, value)
+    const search = next.toString()
+    return `/lenders/${lender.id}${search ? `?${search}` : ''}#out-with`
   }
 
   return (
@@ -609,6 +634,10 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
             Out with
             {part === 'late' ? <span className="text-status-critical"> · overdue only</span> : null}
             {part === 'loan' ? <span className="text-muted-foreground font-normal"> · on time only</span> : null}
+            {focused ? (
+              <span className="text-muted-foreground font-normal"> · {markers.find((marker) => marker.id === focused)?.name} only</span>
+            ) : null}
+            {markMode ? <span className="text-muted-foreground font-normal"> · pick loans</span> : null}
           </h2>
           {shownFundings.length > 0 ? (
             <p className="text-muted-foreground text-xs">
@@ -620,7 +649,19 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
               <Money amount={shownToCollect} variant="display" /> interest left to collect
             </p>
           ) : null}
+          {lender.isSelf && lender.fundings.length > 0 && !markMode ? (
+            <Button asChild variant="outline" size="sm" className="text-brand">
+              <Link href={outHref('mark', '1')} scroll={false}>
+                <Tag className="size-4" aria-hidden />
+                Mark loans
+              </Link>
+            </Button>
+          ) : null}
         </div>
+
+        {!markMode ? (
+          <AdvanceMarkerCards markers={markers} focused={focused} focusHref={(id) => outHref('marker', id)} />
+        ) : null}
 
         {part === 'late' || part === 'loan' ? (
           <Link href={partHref(null, 'out-with')} scroll={false} className="text-brand -mt-1 inline-block text-xs font-medium">
@@ -628,7 +669,20 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
           </Link>
         ) : null}
 
-        {shownFundings.length === 0 ? (
+        {markMode ? (
+          <MarkLoans
+            lenderId={lender.id}
+            exitHref={outHref('mark', null)}
+            candidates={lender.fundings.map((funding) => ({
+              loanId: funding.loanId,
+              borrowerName: funding.borrowerName,
+              photo: photos.get(funding.borrowerId) ?? null,
+              when: `Due ${formatListDate(funding.dueOn)} · ${describeTerm(funding.termDays)}`,
+              toCollect: funding.toCollect,
+              lockedBy: markerByLoan.get(funding.loanId)?.marker.name ?? null,
+            }))}
+          />
+        ) : shownFundings.length === 0 ? (
           <p className="text-muted-foreground bg-card/60 border-border rounded-2xl border border-dashed p-6 text-center text-sm">
             {part === 'late'
               ? 'No loan of this money is overdue.'
@@ -638,11 +692,20 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
           </p>
         ) : (
           <ul className="space-y-2">
-            {pageOf(shownFundings, paging.out).map((funding) => (
+            {pageOf(shownFundings, paging.out).map((funding) => {
+              // A loan on an open advance marker wears its colour: a tinted row
+              // and one line naming the marker (decisions.md, 11).
+              const marked = markerByLoan.get(funding.loanId)
+              const tones = marked ? markerTones(marked.marker.colorHex) : null
+              return (
               <li key={funding.loanId}>
                 <Link
                   href={`/borrowers/${funding.borrowerId}`}
-                  className="bg-card group flex items-center gap-3 p-3 rounded-2xl ring-1 ring-border/70 shadow-rest hover:shadow-hover hover:ring-brand-line transition-[box-shadow,--tw-ring-color] duration-200"
+                  className={cn(
+                    'bg-card group flex items-center gap-3 p-3 rounded-2xl ring-1 shadow-rest hover:shadow-hover transition-[box-shadow,--tw-ring-color] duration-200',
+                    tones ? null : 'ring-border/70 hover:ring-brand-line',
+                  )}
+                  style={tones ? { background: tones.tint, ['--tw-ring-color' as string]: tones.line } : undefined}
                 >
                   <Avatar name={funding.borrowerName} photo={photos.get(funding.borrowerId)} />
                   <div className="min-w-0 flex-1">
@@ -676,6 +739,11 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
                         </>
                       ) : null}
                     </div>
+                    {marked && tones ? (
+                      <div className="mt-2 border-t pt-2" style={{ borderColor: tones.line }}>
+                        <MarkerLine hex={marked.marker.colorHex} name={marked.marker.name} amount={marked.amount} />
+                      </div>
+                    ) : null}
                   </div>
                   <div className="flex flex-col items-end gap-1">
                     {/* What this pot is STILL OWED on the loan: its capital plus
@@ -694,16 +762,19 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
                   </div>
                 </Link>
               </li>
-            ))}
+              )
+            })}
           </ul>
         )}
 
-        <Pager
-          page={paging.out}
-          total={shownFundings.length}
-          noun="loans"
-          href={href('out', 'out-with')}
-        />
+        {!markMode ? (
+          <Pager
+            page={paging.out}
+            total={shownFundings.length}
+            noun="loans"
+            href={href('out', 'out-with')}
+          />
+        ) : null}
       </section>
 
       {/* WHO HAS ALREADY PAID THIS POT BACK. "Out with" above is the money at

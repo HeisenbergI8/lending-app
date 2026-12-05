@@ -74,6 +74,7 @@ model User {
   assistantMemories  AssistantMemory[]
   projectionPlans    ProjectionPlan[]
   projectionMoves    ProjectionMove[]
+  advanceMarkers     AdvanceMarker[]
 }
 
 /// A logged-in browser. Server-side sessions rather than JWTs, deliberately:
@@ -142,6 +143,7 @@ model Lender {
   transactions    LenderTransaction[]
   fundings        LoanFunding[]
   capitalVersions StartingCapitalVersion[]
+  advanceMarkers  AdvanceMarker[]
   projectionMoves ProjectionMove[]
 
   @@index([userId, deletedAt])
@@ -376,6 +378,8 @@ model Loan {
   payments      Payment[]
   notes         LoanNote[]
   advances      LenderTransaction[]
+  /// Which open advance marker this loan is helping pay back. See AdvanceMarker.
+  markerParts   AdvanceMarkerLoan[]
   /// Screenshots of the money being SENT to the borrower. See LoanProof.
   proofs        LoanProof[]
   /// Each time this loan's due date was pushed back. See LoanExtension.
@@ -764,4 +768,53 @@ model ProjectionMove {
   @@index([planId])
   @@index([lenderId])
   @@index([userId])
+}
+
+/// A MARKER, NOT MONEY. The Admin took interest out of the Admin pot early (an
+/// advance, recorded or not as a withdrawal) and marks which running loans will
+/// pay it back. Nothing here moves money: floating, Pot total and every report
+/// figure ignore these rows. The real advance against one loan is a
+/// LenderTransaction with loanId; this is only a label over several loans.
+///
+/// Nothing on it is stored that can be derived. Progress and "closed" are read
+/// from the loans' collected interest every time the page renders: see
+/// src/lib/money/advance-markers.ts. Decisions: .claude/plans/feature-advance-markers-plan/decisions.md
+model AdvanceMarker {
+  id             String    @id @default(cuid())
+  userId         String
+  /// The Admin pot (Lender.isSelf). The actions refuse any other lender.
+  lenderId       String
+  name           String
+  /// "#rrggbb", lower case. The row tint and text colour are mixed from it on screen.
+  colorHex       String
+  note           String?
+  /// The advance the Admin took, as typed. May be more than the loans cover.
+  targetCentavos Int
+  createdAt      DateTime  @default(now())
+
+  user   User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lender Lender              @relation(fields: [lenderId], references: [id], onDelete: Cascade)
+  loans  AdvanceMarkerLoan[]
+
+  @@index([userId, lenderId])
+}
+
+/// One loan on an advance marker, and how much of its interest counts.
+///
+/// collectedAtMarkCentavos is the pot's interest on this loan already collected
+/// when the marker was made. Progress counts only what is collected after it, so
+/// interest taken before the advance never looks like it paid the advance back.
+/// It is a snapshot of a fact at one moment, like a receipt, not a cache.
+model AdvanceMarkerLoan {
+  id                      String @id @default(cuid())
+  markerId                String
+  loanId                  String
+  amountCentavos          Int
+  collectedAtMarkCentavos Int
+
+  marker AdvanceMarker @relation(fields: [markerId], references: [id], onDelete: Cascade)
+  loan   Loan          @relation(fields: [loanId], references: [id], onDelete: Cascade)
+
+  @@unique([markerId, loanId])
+  @@index([loanId])
 }
