@@ -149,6 +149,8 @@ export type LenderDetail = LenderSummary & {
    * straddling August and October cannot distort in either direction.
    */
   rangeInterest: Centavos
+  /** Interest earned month by month, own money and cut apart. Oldest first; empty when nothing was ever on loan. */
+  monthlyInterest: MonthInterest[]
   /** The stretch of time `rangeInterest` covers. This month so far, unless asked otherwise. */
   range: ReportRange
   /**
@@ -361,6 +363,22 @@ function interestAccruedIn(
   rows: AccrualRow[],
   range: ReportRange,
 ): Centavos {
+  const { own, cut } = interestSplitIn(isSelf, lenderId, rows, range)
+  return centavos(own + cut)
+}
+
+/**
+ * The same figure as interestAccruedIn, kept in its two halves: what this pot's
+ * OWN money earned, and the cut charged on other funders' money (the Admin pot
+ * only; zero on everybody else). interestAccruedIn adds the two, so the monthly
+ * breakdown and the Interest earned card cannot disagree.
+ */
+function interestSplitIn(
+  isSelf: boolean,
+  lenderId: string,
+  rows: AccrualRow[],
+  range: ReportRange,
+): { own: Centavos; cut: Centavos } {
   let own = 0
   let cut = 0
   for (const row of rows) {
@@ -383,7 +401,42 @@ function interestAccruedIn(
     if (row.lenderId === lenderId) own += accrued(row.earningsCentavos)
     if (isSelf) cut += accrued(row.adminCutCentavos)
   }
-  return centavos(own + cut)
+  return { own: centavos(own), cut: centavos(cut) }
+}
+
+export type MonthInterest = {
+  /** The first day of the month. */
+  month: Date
+  /** True for the month we are in: counted up to today only. */
+  soFar: boolean
+  own: Centavos
+  cut: Centavos
+}
+
+/** How many months the breakdown goes back, this one included. */
+export const MONTHS_BACK = 12
+
+/**
+ * Interest earned month by month, split into own money and cut: the Admin
+ * pot's breakdown (requested by an Admin, 2026-12-08).
+ *
+ * Each month is exactly the Interest earned card's figure for that month,
+ * because it is the same interestSplitIn over the same rows. The month we are
+ * in stops at today, as the card's "This month" does. Months before the first
+ * one with anything in it are left off, so a new pot does not open on a wall of
+ * zeroes; the months after it stay, zeroes included, because a quiet month is
+ * information.
+ */
+function monthlyInterest(isSelf: boolean, lenderId: string, rows: AccrualRow[], today: Date = new Date()): MonthInterest[] {
+  const months: MonthInterest[] = []
+  for (let back = MONTHS_BACK - 1; back >= 0; back--) {
+    const first = calendarDate(new Date(today.getFullYear(), today.getMonth() - back, 1))
+    const last = back === 0 ? calendarDate(today) : calendarDate(new Date(today.getFullYear(), today.getMonth() - back + 1, 0))
+    const { own, cut } = interestSplitIn(isSelf, lenderId, rows, { from: first, to: last })
+    months.push({ month: first, soFar: back === 0, own, cut })
+  }
+  const firstEarning = months.findIndex((m) => m.own + m.cut > 0)
+  return firstEarning === -1 ? [] : months.slice(firstEarning)
 }
 
 /**
@@ -758,6 +811,7 @@ export async function getLender(
        the cut lives. `startOn` and `termDays` are the only two columns the
        spread reads. */
     rangeInterest: interestAccruedIn(lender.isSelf, lender.id, historyRows, range),
+    monthlyInterest: monthlyInterest(lender.isSelf, lender.id, historyRows),
     moneyHistory: moneyHistory(lender.id, lender.isSelf, historyRows.map(toHistoryFunding), transactions.map(toHistoryMove)),
   }
 }

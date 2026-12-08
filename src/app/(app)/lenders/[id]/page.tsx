@@ -42,6 +42,7 @@ import { WhereTheMoneyIs } from './where-the-money-is.tsx'
 import { LenderProjection } from './lender-projection.tsx'
 import { AdvanceMarkerCards } from './advance-markers.tsx'
 import { MarkLoans, MarkerLine } from './mark-loans.tsx'
+import { MonthlyInterest } from './monthly-interest.tsx'
 
 /** First value only. A query string can carry a key twice; a date box cannot. */
 const one = (value: string | string[] | undefined): string =>
@@ -482,6 +483,8 @@ export default async function LenderPage({ params, searchParams }: PageProps<'/l
         isSelf={lender.isSelf}
         paging={paging}
       />
+
+      <MonthlyInterest months={lender.monthlyInterest} isSelf={lender.isSelf} />
 
       {/* WHERE THE MONEY IS: Pot total, split into the parts it is made of.
           Replaced the four tiles (Starting capital, Pot total, Out on loan,
