@@ -15,3 +15,11 @@ lost, something private is about to go public, or I'm about to break something â
 say it plainly. One or two sentences. Don't hide it to keep the reply short.
 
 If I want the full detail I'll ask: "explain more".
+
+# Done means
+
+- `npm run verify` passes (typecheck, lint, tests). Paste the real output (at least the last lines);
+  never just say "it passed".
+- A screen change: open the page in the browser, take a screenshot and look at it.
+- A bigger task: split it into small steps. Each step has its own check (a test, the command or a
+  screenshot) and passes before the next step starts.
